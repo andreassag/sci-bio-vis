@@ -4,6 +4,47 @@ A modern, comprehensive guide to running **Inkscape MCP** ([`aravindev/inkscape_
 
 ---
 
+## Quick Install (One-Liner)
+
+Run a single command — no manual file downloads required — to interactively configure **Inkscape MCP** for **Google Antigravity** (extensible to other MCP clients in future releases). Choose **native** or **containerized (Docker Compose)** mode and **global** or **project-specific** scope.
+
+> Prefer to audit before running? Download and inspect [`scripts/install.sh`](scripts/install.sh) or [`scripts/install.ps1`](scripts/install.ps1) first.
+
+### Linux / macOS
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/andreassag/setup-inkscape-mcp-tutorial/main/scripts/install.sh | bash
+```
+
+Non-interactive example (flags follow `--`):
+```bash
+curl -fsSL https://raw.githubusercontent.com/andreassag/setup-inkscape-mcp-tutorial/main/scripts/install.sh | bash -s -- --mode container --scope project --yes
+```
+
+### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/andreassag/setup-inkscape-mcp-tutorial/main/scripts/install.ps1 | iex
+```
+
+Non-interactive example:
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/andreassag/setup-inkscape-mcp-tutorial/main/scripts/install.ps1))) -Mode container -Scope project -Yes
+```
+
+### What the Installer Does
+
+- **Target client**: Google Antigravity (`--client antigravity`, default; structured for future clients).
+  - **Global**: `~/.gemini/config/mcp_config.json` (Windows: `%USERPROFILE%\.gemini\config\mcp_config.json`)
+  - **Project-specific**: `<project>/.agents/mcp_config.json` *(requires Workspace Trust in Antigravity Restricted Mode)*
+- **Native mode (`--mode native`)**: Checks/offers to install Inkscape 1.4+, required OS dependencies, and `uv` (`uvx`) or a dedicated Python venv (`--native-method venv`). On Windows, sets `INKSCAPE_BIN` directly (avoiding Python `PATH` shadowing) and detects MSYS2 `dbus-daemon.exe` if installed for Live GUI mode.
+- **Containerized mode (`--mode container`)**: Verifies Docker & Compose v2, generates an image-only `docker-compose.yml` + `.env` in `~/.mcp/inkscape-mcp/` (global) or `<project>/.mcp/inkscape-mcp/` (project), defaults to `ghcr.io/andreassag/inkscape-mcp:latest` (with Docker Hub fallback), and wires `docker compose ... run --rm -i -T mcp`.
+- **Safe config updates**: Preserves existing `mcpServers` entries, writes atomically (UTF-8 without BOM on Windows), creates a timestamped `.bak.*` backup, and supports `--dry-run`, `--uninstall` (never deletes your `WORKSPACE_DIR`), `--skip-verify`, and `--no-install-deps`.
+
+*(Note: URLs point to the `main` branch and become active once merged to `main`. Pass `--help` / `-Help` for the full list of flags and `INKSCAPE_MCP_*` environment variables.)*
+
+---
+
 ## Overview
 
 [Inkscape MCP](https://github.com/aravindev/inkscape_mcp) connects AI coding assistants directly to Inkscape, providing **8 high-level portmanteau tools** and **over 49 vector operations**. It allows agents to manipulate vector graphics dynamically, run geometry operations, generate complex assets, inspect documents, and drive a live interactive Inkscape GUI canvas in real time.

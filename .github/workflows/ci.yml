@@ -48,6 +48,213 @@ jobs:
               print(f'✓ {f} is valid YAML')
           "
 
+      - name: Validate install.sh syntax and ShellCheck
+        run: |
+          bash -n scripts/install.sh
+          shellcheck --shell=bash scripts/install.sh
+          echo "✓ scripts/install.sh passed bash -n and shellcheck"
+
+  installer-test:
+    name: Installer Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Test install.sh (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          TMP_ROOT="$(mktemp -d)"
+          trap 'rm -rf "$TMP_ROOT"' EXIT
+          FAKE_HOME="$TMP_ROOT/home"
+          PROJ_DIR="$TMP_ROOT/project"
+          WS_DIR="$TMP_ROOT/workspace"
+          MOCK_BIN="$TMP_ROOT/bin"
+          mkdir -p "$FAKE_HOME/.gemini/config" "$PROJ_DIR" "$WS_DIR" "$MOCK_BIN"
+
+          cat > "$MOCK_BIN/inkscape" <<'EOF'
+          #!/usr/bin/env bash
+          echo "Inkscape 1.4.0 (mock)"
+          EOF
+          cat > "$MOCK_BIN/uvx" <<'EOF'
+          #!/usr/bin/env bash
+          exit 0
+          EOF
+          cat > "$MOCK_BIN/docker" <<'EOF'
+          #!/usr/bin/env bash
+          if [[ "${1:-}" == "compose" && "${2:-}" == "version" ]]; then
+            echo "Docker Compose version v2.29.0"
+            exit 0
+          fi
+          exit 0
+          EOF
+          chmod +x "$MOCK_BIN/inkscape" "$MOCK_BIN/uvx" "$MOCK_BIN/docker"
+
+          # 1. Help & invalid client rejection
+          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --help >/dev/null
+          if HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --client unknown --yes >/dev/null 2>&1; then
+            echo "Expected failure for unsupported client" >&2
+            exit 1
+          fi
+
+          # 2. Dry-run writes zero files
+          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode container --scope global --workspace-dir "$WS_DIR" --yes --dry-run >/dev/null
+          test ! -f "$FAKE_HOME/.gemini/config/mcp_config.json"
+          test ! -d "$FAKE_HOME/.mcp/inkscape-mcp"
+          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode native --scope project --project-dir "$PROJ_DIR" --yes --dry-run --no-install-deps >/dev/null
+          test ! -f "$PROJ_DIR/.agents/mcp_config.json"
+
+          # 3. Container global install merges existing config and creates backup
+          printf '{"mcpServers":{"existing-server":{"command":"echo","args":["hi"]}}}\n' > "$FAKE_HOME/.gemini/config/mcp_config.json"
+          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode container --scope global --workspace-dir "$WS_DIR" --yes --skip-verify >/dev/null
+          test -f "$FAKE_HOME/.mcp/inkscape-mcp/docker-compose.yml"
+          test -f "$FAKE_HOME/.mcp/inkscape-mcp/.env"
+          compgen -G "$FAKE_HOME/.gemini/config/mcp_config.json.bak.*" >/dev/null
+          python3 -c "
+          import json
+          with open('$FAKE_HOME/.gemini/config/mcp_config.json') as f:
+              data = json.load(f)
+          assert 'existing-server' in data['mcpServers']
+          assert 'inkscape-mcp' in data['mcpServers']
+          assert '-T' in data['mcpServers']['inkscape-mcp']['args']
+          assert '--env-file' in data['mcpServers']['inkscape-mcp']['args']
+          "
+
+          # 4. Container project install
+          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode container --scope project --project-dir "$PROJ_DIR" --yes --skip-verify >/dev/null
+          test -f "$PROJ_DIR/.mcp/inkscape-mcp/docker-compose.yml"
+          test -f "$PROJ_DIR/.mcp/inkscape-mcp/.env"
+          test -f "$PROJ_DIR/.agents/mcp_config.json"
+
+          # 5. Native uvx global & project install
+          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode native --scope project --project-dir "$PROJ_DIR" --yes --skip-verify --no-install-deps >/dev/null
+          python3 -c "
+          import json
+          with open('$PROJ_DIR/.agents/mcp_config.json') as f:
+              data = json.load(f)
+          assert data['mcpServers']['inkscape-mcp']['command'] == 'uvx'
+          assert data['mcpServers']['inkscape-mcp']['args'] == ['inkscape-mcp']
+          "
+          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode native --scope global --yes --skip-verify --no-install-deps >/dev/null
+          python3 -c "
+          import json
+          with open('$FAKE_HOME/.gemini/config/mcp_config.json') as f:
+              data = json.load(f)
+          assert 'existing-server' in data['mcpServers']
+          assert data['mcpServers']['inkscape-mcp']['command'].endswith('/uvx')
+          "
+
+          # 6. Uninstall removes inkscape-mcp, preserves existing-server and WORKSPACE_DIR
+          touch "$WS_DIR/keep.svg"
+          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --uninstall --scope global --yes >/dev/null
+          test ! -d "$FAKE_HOME/.mcp/inkscape-mcp"
+          test -f "$WS_DIR/keep.svg"
+          python3 -c "
+          import json
+          with open('$FAKE_HOME/.gemini/config/mcp_config.json') as f:
+              data = json.load(f)
+          assert 'existing-server' in data['mcpServers']
+          assert 'inkscape-mcp' not in data['mcpServers']
+          "
+          echo "✓ install.sh passed all tests"
+
+      - name: Test install.ps1 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # 1. PowerShell AST syntax check
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path 'scripts/install.ps1').Path,
+              [ref]$tokens,
+              [ref]$errors
+          )
+          if ($errors -and $errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.Message }
+              exit 1
+          }
+          Write-Host '✓ scripts/install.ps1 parsed with zero syntax errors'
+
+          $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("inkmcp-test-" + [System.Guid]::NewGuid().ToString('N'))
+          $fakeHome = Join-Path $tmpRoot 'home'
+          $projDir = Join-Path $tmpRoot 'project'
+          $wsDir = Join-Path $tmpRoot 'workspace'
+          $mockBin = Join-Path $tmpRoot 'bin'
+          New-Item -ItemType Directory -Path (Join-Path $fakeHome '.gemini\config'), $projDir, $wsDir, $mockBin -Force | Out-Null
+
+          Set-Content -Path (Join-Path $mockBin 'inkscape.cmd') -Value '@echo Inkscape 1.4.0 (mock)'
+          Set-Content -Path (Join-Path $mockBin 'uvx.cmd') -Value '@exit /b 0'
+          Set-Content -Path (Join-Path $mockBin 'docker.cmd') -Value '@if "%1"=="compose" if "%2"=="version" (echo Docker Compose version v2.29.0 & exit /b 0) else (exit /b 0)'
+
+          $origProfile = $env:USERPROFILE
+          $origPath = $env:PATH
+          try {
+              $env:USERPROFILE = $fakeHome
+              $env:PATH = "$mockBin;$origPath"
+
+              # 2. Help & invalid client rejection
+              & pwsh -NoProfile -File scripts/install.ps1 -Help | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'Expected -Help exit code 0' }
+              & pwsh -NoProfile -File scripts/install.ps1 -Client unknown -Yes *> $null
+              if ($LASTEXITCODE -eq 0) { throw 'Expected failure for unsupported client' }
+
+              # 3. Dry-run writes zero files
+              & pwsh -NoProfile -File scripts/install.ps1 -Mode container -Scope global -WorkspaceDir $wsDir -Yes -DryRun | Out-Null
+              $globalCfg = Join-Path $fakeHome '.gemini\config\mcp_config.json'
+              if (Test-Path $globalCfg) { throw 'DryRun must not write mcp_config.json' }
+              if (Test-Path (Join-Path $fakeHome '.mcp\inkscape-mcp')) { throw 'DryRun must not create compose dir' }
+
+              # 4. Container global install merges existing config, creates backup, writes UTF-8 without BOM
+              $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+              [System.IO.File]::WriteAllText($globalCfg, '{"mcpServers":{"existing-server":{"command":"echo","args":["hi"]}}}' + "`n", $utf8NoBom)
+              & pwsh -NoProfile -File scripts/install.ps1 -Mode container -Scope global -WorkspaceDir $wsDir -Yes -SkipVerify | Out-Null
+              if (-not (Test-Path (Join-Path $fakeHome '.mcp\inkscape-mcp\docker-compose.yml'))) { throw 'Missing docker-compose.yml' }
+              if (-not (Test-Path (Join-Path $fakeHome '.mcp\inkscape-mcp\.env'))) { throw 'Missing .env' }
+              if (-not (Get-ChildItem -Path (Join-Path $fakeHome '.gemini\config') -Filter 'mcp_config.json.bak.*')) { throw 'Missing backup file' }
+
+              $bytes = [System.IO.File]::ReadAllBytes($globalCfg)
+              if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+                  throw 'mcp_config.json must not contain UTF-8 BOM'
+              }
+              $data = (Get-Content -LiteralPath $globalCfg -Raw) | ConvertFrom-Json
+              if ($null -eq $data.mcpServers.PSObject.Properties['existing-server']) { throw 'existing-server lost' }
+              if ($null -eq $data.mcpServers.PSObject.Properties['inkscape-mcp']) { throw 'inkscape-mcp missing' }
+              $argsList = @($data.mcpServers.PSObject.Properties['inkscape-mcp'].Value.args)
+              if ($argsList -notcontains '-T' -or $argsList -notcontains '--env-file') { throw 'Missing -T or --env-file in docker args' }
+
+              # 5. Native uvx project install sets portable command and INKSCAPE_BIN env
+              & pwsh -NoProfile -File scripts/install.ps1 -Mode native -Scope project -ProjectDir $projDir -Yes -SkipVerify -NoInstallDeps | Out-Null
+              $projCfg = Join-Path $projDir '.agents\mcp_config.json'
+              $projData = (Get-Content -LiteralPath $projCfg -Raw) | ConvertFrom-Json
+              $projEntry = $projData.mcpServers.PSObject.Properties['inkscape-mcp'].Value
+              if ($projEntry.command -ne 'uvx') { throw "Expected portable 'uvx', got $($projEntry.command)" }
+              if (-not $projEntry.env.INKSCAPE_BIN) { throw 'Expected INKSCAPE_BIN env var on Windows native install' }
+
+              # 6. Uninstall removes inkscape-mcp, preserves existing-server and WORKSPACE_DIR
+              Set-Content -Path (Join-Path $wsDir 'keep.svg') -Value '<svg/>'
+              & pwsh -NoProfile -File scripts/install.ps1 -Uninstall -Scope global -Yes | Out-Null
+              if (Test-Path (Join-Path $fakeHome '.mcp\inkscape-mcp')) { throw 'Expected compose dir removed on uninstall' }
+              if (-not (Test-Path (Join-Path $wsDir 'keep.svg'))) { throw 'WORKSPACE_DIR must never be deleted' }
+              $after = (Get-Content -LiteralPath $globalCfg -Raw) | ConvertFrom-Json
+              if ($null -eq $after.mcpServers.PSObject.Properties['existing-server']) { throw 'existing-server lost after uninstall' }
+              if ($null -ne $after.mcpServers.PSObject.Properties['inkscape-mcp']) { throw 'inkscape-mcp still present after uninstall' }
+
+              Write-Host '✓ install.ps1 passed all tests'
+          } finally {
+              $env:USERPROFILE = $origProfile
+              $env:PATH = $origPath
+              if (Test-Path $tmpRoot) { Remove-Item -LiteralPath $tmpRoot -Recurse -Force }
+          }
+
   docker-test:
     name: Build & Verify Docker Image
     runs-on: ubuntu-latest
