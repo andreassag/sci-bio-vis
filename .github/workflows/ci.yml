@@ -87,7 +87,7 @@ jobs:
           echo "$VERSION_OUTPUT" | grep -E "Inkscape 1\.[4-9]"
           docker run --rm --entrypoint python3 inkscape-mcp:test -c "import inkscape_mcp, inkex, gi, cairo; print('✓ imports OK')"
           docker run --rm inkscape-mcp:test --help > /dev/null
-          docker run --rm -v "$(pwd):/workspace" --entrypoint python3 inkscape-mcp:test /workspace/scripts/test_headless_smoke.py
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$(pwd):/workspace" --entrypoint python3 inkscape-mcp:test /workspace/scripts/test_headless_smoke.py
           docker images inkscape-mcp:test --format "Inkscape image size: {{.Size}}"
 
       - name: Build & Verify BioCartoon MCP (alpine:3.21)
