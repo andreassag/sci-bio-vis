@@ -1,0 +1,29 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "sci-bio-vis",
+  "displayName": "Scientific biology visualization",
+  "version": "1.0.0",
+  "description": "Create publication-ready biology and bioinformatics conceptual illustrations by combining BioCartoon's open-licensed SVG library with Inkscape MCP.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Create a publication-ready graphical abstract showing antigen presentation to T cells using flat vector BioCartoon icons",
+    "Build a single-column bioinformatics pipeline schematic in Inkscape with colorblind-safe Okabe-Ito accents and full icon credits",
+    "Audit my SVG figure for text overlaps, style consistency, print legibility, and missing icon attributions"
+  ],
+  "author": {
+    "name": "Andreas Sagen",
+    "url": "https://github.com/andreassag"
+  },
+  "homepage": "https://github.com/andreassag/sci-bio-vis",
+  "repository": "https://github.com/andreassag/sci-bio-vis",
+  "license": "Unlicense",
+  "keywords": [
+    "biology",
+    "bioinformatics",
+    "scientific-illustration",
+    "inkscape",
+    "biocartoon",
+    "svg",
+    "mcp"
+  ]
+}

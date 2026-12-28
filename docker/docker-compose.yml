@@ -1,0 +1,53 @@
+services:
+  inkscape-mcp:
+    build:
+      context: ./inkscape
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    image: ${INKSCAPE_MCP_IMAGE:-ghcr.io/andreassag/inkscape-mcp:latest}
+    stdin_open: true
+    tty: false
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      - HOME=/tmp
+    volumes:
+      - ${WORKSPACE_DIR:-..}:/workspace:rw
+      - ${ASSET_CACHE_DIR:-../asset-cache}:/data/assets:ro
+    command: ["--mode", "stdio"]
+
+  biocartoon-mcp:
+    build:
+      context: ./biocartoon
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    image: ${BIOCARTOON_MCP_IMAGE:-ghcr.io/andreassag/biocartoon-mcp:latest}
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    ports:
+      - "127.0.0.1:${BIOCARTOON_PORT:-8080}:8080"
+    volumes:
+      - biocartoon_state:/data/cache
+      - ${ASSET_CACHE_DIR:-../asset-cache}:/data/assets:rw
+      - ${WORKSPACE_DIR:-..}:/workspace:rw
+    command: ["mcp", "--http", "--listen", "0.0.0.0:8080"]
+
+  biocartoon-sync:
+    build:
+      context: ./biocartoon
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    image: ${BIOCARTOON_MCP_IMAGE:-ghcr.io/andreassag/biocartoon-mcp:latest}
+    profiles: ["sync"]
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - biocartoon_state:/data/cache
+      - ${ASSET_CACHE_DIR:-../asset-cache}:/data/assets:rw
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "biocartoon sync && biocartoon bulk-download --files icons,metadata --icons-ext svg --output-dir /data/assets ${BIOCARTOON_SYNC_ARGS:-}"
+
+volumes:
+  biocartoon_state:

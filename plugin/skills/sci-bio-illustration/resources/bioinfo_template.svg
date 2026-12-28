@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   width="180mm"
+   height="100mm"
+   viewBox="0 0 180 100"
+   version="1.1"
+   id="sci_bio_vis_template">
+  <defs id="defs_sci_bio_vis">
+    <!-- Crisp publication arrowhead -->
+    <marker
+       id="arrow_dark"
+       viewBox="0 0 10 10"
+       refX="8"
+       refY="5"
+       markerWidth="5"
+       markerHeight="5"
+       orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1F2933" />
+    </marker>
+    <!-- Inhibitory T-bar marker -->
+    <marker
+       id="inhibit_bar"
+       viewBox="0 0 10 10"
+       refX="5"
+       refY="5"
+       markerWidth="5"
+       markerHeight="5"
+       orient="auto">
+      <path d="M 5 1 L 5 9" stroke="#D55E00" stroke-width="2.2" stroke-linecap="round" />
+    </marker>
+    <!-- Okabe-Ito colorblind-safe swatch references -->
+    <linearGradient id="swatch_ink"><stop offset="0%" stop-color="#1F2933" /></linearGradient>
+    <linearGradient id="swatch_blue"><stop offset="0%" stop-color="#0072B2" /></linearGradient>
+    <linearGradient id="swatch_sky"><stop offset="0%" stop-color="#56B4E9" /></linearGradient>
+    <linearGradient id="swatch_teal"><stop offset="0%" stop-color="#009E73" /></linearGradient>
+    <linearGradient id="swatch_orange"><stop offset="0%" stop-color="#E69F00" /></linearGradient>
+    <linearGradient id="swatch_vermilion"><stop offset="0%" stop-color="#D55E00" /></linearGradient>
+    <linearGradient id="swatch_purple"><stop offset="0%" stop-color="#CC79A7" /></linearGradient>
+  </defs>
+  <sodipodi:namedview
+     id="namedview_sci_bio_vis"
+     pagecolor="#ffffff"
+     bordercolor="#6B7280"
+     borderopacity="0.3"
+     inkscape:document-units="mm"
+     showgrid="true">
+    <sodipodi:guide position="89,100" orientation="1,0" id="guide_single_column_89mm" />
+  </sodipodi:namedview>
+  <g inkscape:groupmode="layer" id="01_background" inkscape:label="01_background" />
+  <g inkscape:groupmode="layer" id="02_assets" inkscape:label="02_assets" />
+  <g inkscape:groupmode="layer" id="03_connectors" inkscape:label="03_connectors" />
+  <g inkscape:groupmode="layer" id="04_labels" inkscape:label="04_labels" />
+</svg>

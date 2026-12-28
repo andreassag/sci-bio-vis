@@ -3,6 +3,10 @@
     "inkscape-mcp": {
       "command": "uvx",
       "args": ["inkscape-mcp"]
+    },
+    "biocartoon-mcp": {
+      "command": "uvx",
+      "args": ["biocartoon", "mcp"]
     }
   }
 }

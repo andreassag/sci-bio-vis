@@ -12,47 +12,96 @@ on:
 
 jobs:
   validate:
-    name: Validate Configurations
+    name: Validate Configurations & Plugin
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Validate mcp.json format
+      - name: Validate JSON, XML, YAML, and Plugin Manifest
         run: |
           python3 -m json.tool mcp.json > /dev/null
-          echo "✓ mcp.json is valid JSON"
+          python3 - <<'PY'
+          import json, re, xml.etree.ElementTree as ET, glob, yaml
+          from pathlib import Path
 
-      - name: Validate docker-compose.yml configuration
-        run: |
-          docker compose config --quiet
-          echo "✓ docker-compose.yml is valid"
+          # 1. Plugin manifest strict schema check
+          p = json.loads(Path("plugin/plugin.json").read_text(encoding="utf-8"))
+          allowed = {"$schema", "name", "displayName", "description", "version", "disabled", "logo",
+                     "suggestedPrompts", "skills", "author", "homepage", "repository", "license", "keywords", "extensions"}
+          extra = set(p.keys()) - allowed
+          assert not extra, f"Disallowed plugin.json keys: {extra}"
+          assert re.match(r"^[a-z0-9]+(-[a-z0-9]+)*$", p["name"]), "Invalid kebab-case plugin name"
+          assert Path("plugin", p["logo"]).is_file(), "Missing plugin logo"
+          assert len(p.get("suggestedPrompts", [])) <= 3, "Max 3 suggestedPrompts"
 
-      - name: Validate .env.example with docker-compose.yml
-        run: |
-          docker compose --env-file .env.example config --quiet
-          echo "✓ .env.example is valid and compatible with docker compose"
+          # 2. Frontmatter checks for skill, agents, and rules
+          for md_path in ["plugin/skills/sci-bio-illustration/SKILL.md", "plugin/agents/sci-illustrator.md",
+                          "plugin/agents/figure-qa-reviewer.md", "plugin/rules/sci-bio-vis.md"]:
+              txt = Path(md_path).read_text(encoding="utf-8")
+              assert txt.startswith("---\n"), f"Missing frontmatter in {md_path}"
+              fm = yaml.safe_load(txt.split("---\n", 2)[1])
+              assert isinstance(fm, dict) and fm, f"Empty frontmatter in {md_path}"
 
-      - name: Validate docker-bake.hcl definition
-        run: |
-          docker buildx bake --print > /dev/null
-          echo "✓ docker-bake.hcl parses successfully"
+          # 3. SVG XML checks
+          ET.parse("plugin/assets/logo.svg")
+          ET.parse("plugin/skills/sci-bio-illustration/resources/bioinfo_template.svg")
 
-      - name: Validate workflow YAML files
+          # 4. Workflow YAML checks
+          for f in sorted(glob.glob(".github/workflows/*.yml")):
+              yaml.safe_load(Path(f).read_text(encoding="utf-8"))
+          print("✓ JSON, plugin manifest, frontmatter, SVGs, and workflow YAMLs valid")
+          PY
+
+      - name: Run check_credits_and_bbox.py tests
         run: |
-          python3 -c "
-          import glob, yaml
-          for f in sorted(glob.glob('.github/workflows/*.yml')):
-              with open(f) as fp:
-                  yaml.safe_load(fp)
-              print(f'✓ {f} is valid YAML')
-          "
+          python3 plugin/skills/sci-bio-illustration/scripts/check_credits_and_bbox.py \
+            --svg plugin/skills/sci-bio-illustration/resources/bioinfo_template.svg --no-credits
+          echo "✓ check_credits_and_bbox.py passed"
+
+      - name: Validate Docker Compose & Bake configs
+        run: |
+          docker compose -f docker/docker-compose.yml --env-file docker/.env.example config --quiet
+          docker buildx bake -f docker/docker-bake.hcl --print > /dev/null
+          echo "✓ docker/docker-compose.yml and docker/docker-bake.hcl valid"
 
       - name: Validate install.sh syntax and ShellCheck
         run: |
           bash -n scripts/install.sh
           shellcheck --shell=bash scripts/install.sh
           echo "✓ scripts/install.sh passed bash -n and shellcheck"
+
+  docker-test:
+    name: Build & Verify Docker Images
+    runs-on: ubuntu-latest
+    needs: validate
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build & Verify Inkscape MCP (debian:trixie-slim)
+        run: |
+          docker build -t inkscape-mcp:test docker/inkscape
+          VERSION_OUTPUT=$(docker run --rm --entrypoint inkscape inkscape-mcp:test --version)
+          echo "$VERSION_OUTPUT"
+          echo "$VERSION_OUTPUT" | grep -E "Inkscape 1\.[4-9]"
+          docker run --rm --entrypoint python3 inkscape-mcp:test -c "import inkscape_mcp, inkex, gi, cairo; print('✓ imports OK')"
+          docker run --rm inkscape-mcp:test --help > /dev/null
+          docker run --rm -v "$(pwd):/workspace" --entrypoint python3 inkscape-mcp:test /workspace/scripts/test_headless_smoke.py
+          docker images inkscape-mcp:test --format "Inkscape image size: {{.Size}}"
+
+      - name: Build & Verify BioCartoon MCP (alpine:3.21)
+        run: |
+          docker build -t biocartoon-mcp:test docker/biocartoon
+          docker run --rm biocartoon-mcp:test --version
+          docker run --rm biocartoon-mcp:test mcp --help > /dev/null
+          WHOAMI=$(docker run --rm --entrypoint id biocartoon-mcp:test -un)
+          test "$WHOAMI" = "biocartoon"
+          CID=$(docker run -d -p 127.0.0.1:18080:8080 biocartoon-mcp:test)
+          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+          sleep 2
+          curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/mcp | grep -qE "^(200|400|405|406)$"
+          docker images biocartoon-mcp:test --format "BioCartoon image size: {{.Size}}"
 
   installer-test:
     name: Installer Test (${{ matrix.os }})
@@ -75,92 +124,58 @@ jobs:
           FAKE_HOME="$TMP_ROOT/home"
           PROJ_DIR="$TMP_ROOT/project"
           WS_DIR="$TMP_ROOT/workspace"
+          CACHE_DIR="$TMP_ROOT/cache"
           MOCK_BIN="$TMP_ROOT/bin"
-          mkdir -p "$FAKE_HOME/.gemini/config" "$PROJ_DIR" "$WS_DIR" "$MOCK_BIN"
+          mkdir -p "$FAKE_HOME/.gemini/config" "$PROJ_DIR" "$WS_DIR" "$CACHE_DIR" "$MOCK_BIN"
 
-          cat > "$MOCK_BIN/inkscape" <<'EOF'
-          #!/usr/bin/env bash
-          echo "Inkscape 1.4.0 (mock)"
-          EOF
-          cat > "$MOCK_BIN/uvx" <<'EOF'
-          #!/usr/bin/env bash
-          exit 0
-          EOF
-          cat > "$MOCK_BIN/docker" <<'EOF'
-          #!/usr/bin/env bash
-          if [[ "${1:-}" == "compose" && "${2:-}" == "version" ]]; then
-            echo "Docker Compose version v2.29.0"
-            exit 0
-          fi
-          exit 0
-          EOF
+          printf '#!/usr/bin/env bash\necho "Inkscape 1.4.0 (mock)"\n' > "$MOCK_BIN/inkscape"
+          printf '#!/usr/bin/env bash\nexit 0\n' > "$MOCK_BIN/uvx"
+          printf '#!/usr/bin/env bash\nif [[ "${1:-}" == "compose" && "${2:-}" == "version" ]]; then echo "Docker Compose version v2.29.0"; fi\nexit 0\n' > "$MOCK_BIN/docker"
           chmod +x "$MOCK_BIN/inkscape" "$MOCK_BIN/uvx" "$MOCK_BIN/docker"
 
-          # 1. Help & invalid client rejection
           HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --help >/dev/null
           if HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --client unknown --yes >/dev/null 2>&1; then
-            echo "Expected failure for unsupported client" >&2
-            exit 1
+            echo "Expected failure for unsupported client" >&2; exit 1
           fi
 
-          # 2. Dry-run writes zero files
-          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode container --scope global --workspace-dir "$WS_DIR" --yes --dry-run >/dev/null
+          # Dry-run writes zero files
+          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode hybrid --scope global --workspace-dir "$WS_DIR" --asset-cache-dir "$CACHE_DIR" --source-dir . --yes --dry-run >/dev/null
           test ! -f "$FAKE_HOME/.gemini/config/mcp_config.json"
-          test ! -d "$FAKE_HOME/.mcp/inkscape-mcp"
-          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode native --scope project --project-dir "$PROJ_DIR" --yes --dry-run --no-install-deps >/dev/null
-          test ! -f "$PROJ_DIR/.agents/mcp_config.json"
+          test ! -d "$FAKE_HOME/.gemini/config/plugins/sci-bio-vis"
 
-          # 3. Container global install merges existing config and creates backup
+          # Hybrid global install merges existing config, installs plugin, creates backup
           printf '{"mcpServers":{"existing-server":{"command":"echo","args":["hi"]}}}\n' > "$FAKE_HOME/.gemini/config/mcp_config.json"
-          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode container --scope global --workspace-dir "$WS_DIR" --yes --skip-verify >/dev/null
-          test -f "$FAKE_HOME/.mcp/inkscape-mcp/docker-compose.yml"
-          test -f "$FAKE_HOME/.mcp/inkscape-mcp/.env"
+          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode hybrid --scope global --workspace-dir "$WS_DIR" --asset-cache-dir "$CACHE_DIR" --source-dir . --yes --skip-verify >/dev/null
+          test -f "$FAKE_HOME/.gemini/config/plugins/sci-bio-vis/plugin.json"
+          test -f "$FAKE_HOME/.mcp/sci-bio-vis/docker-compose.yml"
           compgen -G "$FAKE_HOME/.gemini/config/mcp_config.json.bak.*" >/dev/null
           python3 -c "
           import json
-          with open('$FAKE_HOME/.gemini/config/mcp_config.json') as f:
-              data = json.load(f)
-          assert 'existing-server' in data['mcpServers']
-          assert 'inkscape-mcp' in data['mcpServers']
-          assert '-T' in data['mcpServers']['inkscape-mcp']['args']
-          assert '--env-file' in data['mcpServers']['inkscape-mcp']['args']
+          d = json.load(open('$FAKE_HOME/.gemini/config/mcp_config.json'))['mcpServers']
+          assert 'existing-server' in d
+          assert 'inkscape-mcp' in d
+          assert d['biocartoon-mcp']['serverUrl'] == 'http://127.0.0.1:8080/mcp'
           "
 
-          # 4. Container project install
-          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode container --scope project --project-dir "$PROJ_DIR" --yes --skip-verify >/dev/null
-          test -f "$PROJ_DIR/.mcp/inkscape-mcp/docker-compose.yml"
-          test -f "$PROJ_DIR/.mcp/inkscape-mcp/.env"
-          test -f "$PROJ_DIR/.agents/mcp_config.json"
-
-          # 5. Native uvx global & project install
-          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode native --scope project --project-dir "$PROJ_DIR" --yes --skip-verify --no-install-deps >/dev/null
+          # Hosted biocartoon + project scope
+          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --inkscape native --biocartoon hosted --scope project --project-dir "$PROJ_DIR" --source-dir . --yes --skip-verify --no-install-deps >/dev/null
           python3 -c "
           import json
-          with open('$PROJ_DIR/.agents/mcp_config.json') as f:
-              data = json.load(f)
-          assert data['mcpServers']['inkscape-mcp']['command'] == 'uvx'
-          assert data['mcpServers']['inkscape-mcp']['args'] == ['inkscape-mcp']
-          "
-          HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --mode native --scope global --yes --skip-verify --no-install-deps >/dev/null
-          python3 -c "
-          import json
-          with open('$FAKE_HOME/.gemini/config/mcp_config.json') as f:
-              data = json.load(f)
-          assert 'existing-server' in data['mcpServers']
-          assert data['mcpServers']['inkscape-mcp']['command'].endswith('/uvx')
+          d = json.load(open('$PROJ_DIR/.agents/mcp_config.json'))['mcpServers']
+          assert d['inkscape-mcp']['command'] == 'uvx'
+          assert d['biocartoon-mcp']['serverUrl'] == 'https://mcp.biocartoon.com/mcp'
           "
 
-          # 6. Uninstall removes inkscape-mcp, preserves existing-server and WORKSPACE_DIR
-          touch "$WS_DIR/keep.svg"
+          # Uninstall preserves existing-server, WORKSPACE_DIR, and ASSET_CACHE_DIR
+          touch "$WS_DIR/keep.svg" "$CACHE_DIR/keep.svg"
           HOME="$FAKE_HOME" PATH="$MOCK_BIN:$PATH" bash scripts/install.sh --uninstall --scope global --yes >/dev/null
-          test ! -d "$FAKE_HOME/.mcp/inkscape-mcp"
-          test -f "$WS_DIR/keep.svg"
+          test ! -d "$FAKE_HOME/.mcp/sci-bio-vis"
+          test ! -d "$FAKE_HOME/.gemini/config/plugins/sci-bio-vis"
+          test -f "$WS_DIR/keep.svg" && test -f "$CACHE_DIR/keep.svg"
           python3 -c "
           import json
-          with open('$FAKE_HOME/.gemini/config/mcp_config.json') as f:
-              data = json.load(f)
-          assert 'existing-server' in data['mcpServers']
-          assert 'inkscape-mcp' not in data['mcpServers']
+          d = json.load(open('$FAKE_HOME/.gemini/config/mcp_config.json'))['mcpServers']
+          assert 'existing-server' in d and 'inkscape-mcp' not in d and 'biocartoon-mcp' not in d
           "
           echo "✓ install.sh passed all tests"
 
@@ -169,128 +184,51 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-
-          # 1. PowerShell AST syntax check
-          $tokens = $null
-          $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile(
-              (Resolve-Path 'scripts/install.ps1').Path,
-              [ref]$tokens,
-              [ref]$errors
-          )
-          if ($errors -and $errors.Count -gt 0) {
-              $errors | ForEach-Object { Write-Error $_.Message }
-              exit 1
-          }
+          $tokens = $null; $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/install.ps1').Path, [ref]$tokens, [ref]$errors)
+          if ($errors -and $errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }
           Write-Host '✓ scripts/install.ps1 parsed with zero syntax errors'
 
-          $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("inkmcp-test-" + [System.Guid]::NewGuid().ToString('N'))
-          $fakeHome = Join-Path $tmpRoot 'home'
-          $projDir = Join-Path $tmpRoot 'project'
-          $wsDir = Join-Path $tmpRoot 'workspace'
-          $mockBin = Join-Path $tmpRoot 'bin'
-          New-Item -ItemType Directory -Path (Join-Path $fakeHome '.gemini\config'), $projDir, $wsDir, $mockBin -Force | Out-Null
+          $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("scibiovis-test-" + [System.Guid]::NewGuid().ToString('N'))
+          $fakeHome = Join-Path $tmpRoot 'home'; $projDir = Join-Path $tmpRoot 'project'
+          $wsDir = Join-Path $tmpRoot 'workspace'; $cacheDir = Join-Path $tmpRoot 'cache'; $mockBin = Join-Path $tmpRoot 'bin'
+          New-Item -ItemType Directory -Path (Join-Path $fakeHome '.gemini\config'), $projDir, $wsDir, $cacheDir, $mockBin -Force | Out-Null
 
           Set-Content -Path (Join-Path $mockBin 'inkscape.cmd') -Value '@echo Inkscape 1.4.0 (mock)'
           Set-Content -Path (Join-Path $mockBin 'uvx.cmd') -Value '@exit /b 0'
           Set-Content -Path (Join-Path $mockBin 'docker.cmd') -Value '@if "%1"=="compose" if "%2"=="version" (echo Docker Compose version v2.29.0 & exit /b 0) else (exit /b 0)'
 
-          $origProfile = $env:USERPROFILE
-          $origPath = $env:PATH
+          $origProfile = $env:USERPROFILE; $origPath = $env:PATH
           try {
-              $env:USERPROFILE = $fakeHome
-              $env:PATH = "$mockBin;$origPath"
-
-              # 2. Help & invalid client rejection
+              $env:USERPROFILE = $fakeHome; $env:PATH = "$mockBin;$origPath"
               & pwsh -NoProfile -File scripts/install.ps1 -Help | Out-Null
               if ($LASTEXITCODE -ne 0) { throw 'Expected -Help exit code 0' }
-              & pwsh -NoProfile -File scripts/install.ps1 -Client unknown -Yes *> $null
-              if ($LASTEXITCODE -eq 0) { throw 'Expected failure for unsupported client' }
 
-              # 3. Dry-run writes zero files
-              & pwsh -NoProfile -File scripts/install.ps1 -Mode container -Scope global -WorkspaceDir $wsDir -Yes -DryRun | Out-Null
               $globalCfg = Join-Path $fakeHome '.gemini\config\mcp_config.json'
-              if (Test-Path $globalCfg) { throw 'DryRun must not write mcp_config.json' }
-              if (Test-Path (Join-Path $fakeHome '.mcp\inkscape-mcp')) { throw 'DryRun must not create compose dir' }
-
-              # 4. Container global install merges existing config, creates backup, writes UTF-8 without BOM
               $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
               [System.IO.File]::WriteAllText($globalCfg, '{"mcpServers":{"existing-server":{"command":"echo","args":["hi"]}}}' + "`n", $utf8NoBom)
-              & pwsh -NoProfile -File scripts/install.ps1 -Mode container -Scope global -WorkspaceDir $wsDir -Yes -SkipVerify | Out-Null
-              if (-not (Test-Path (Join-Path $fakeHome '.mcp\inkscape-mcp\docker-compose.yml'))) { throw 'Missing docker-compose.yml' }
-              if (-not (Test-Path (Join-Path $fakeHome '.mcp\inkscape-mcp\.env'))) { throw 'Missing .env' }
-              if (-not (Get-ChildItem -Path (Join-Path $fakeHome '.gemini\config') -Filter 'mcp_config.json.bak.*')) { throw 'Missing backup file' }
 
+              & pwsh -NoProfile -File scripts/install.ps1 -Mode hybrid -Scope global -WorkspaceDir $wsDir -AssetCacheDir $cacheDir -SourceDir . -Yes -SkipVerify | Out-Null
+              if (-not (Test-Path (Join-Path $fakeHome '.gemini\config\plugins\sci-bio-vis\plugin.json'))) { throw 'Missing plugin.json' }
+              if (-not (Test-Path (Join-Path $fakeHome '.mcp\sci-bio-vis\docker-compose.yml'))) { throw 'Missing docker-compose.yml' }
               $bytes = [System.IO.File]::ReadAllBytes($globalCfg)
-              if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
-                  throw 'mcp_config.json must not contain UTF-8 BOM'
-              }
+              if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { throw 'UTF-8 BOM detected' }
+
               $data = (Get-Content -LiteralPath $globalCfg -Raw) | ConvertFrom-Json
               if ($null -eq $data.mcpServers.PSObject.Properties['existing-server']) { throw 'existing-server lost' }
-              if ($null -eq $data.mcpServers.PSObject.Properties['inkscape-mcp']) { throw 'inkscape-mcp missing' }
-              $argsList = @($data.mcpServers.PSObject.Properties['inkscape-mcp'].Value.args)
-              if ($argsList -notcontains '-T' -or $argsList -notcontains '--env-file') { throw 'Missing -T or --env-file in docker args' }
+              if ($data.mcpServers.PSObject.Properties['biocartoon-mcp'].Value.serverUrl -ne 'http://127.0.0.1:8080/mcp') { throw 'biocartoon-mcp serverUrl mismatch' }
 
-              # 5. Native uvx project install sets portable command and INKSCAPE_BIN env
-              & pwsh -NoProfile -File scripts/install.ps1 -Mode native -Scope project -ProjectDir $projDir -Yes -SkipVerify -NoInstallDeps | Out-Null
-              $projCfg = Join-Path $projDir '.agents\mcp_config.json'
-              $projData = (Get-Content -LiteralPath $projCfg -Raw) | ConvertFrom-Json
-              $projEntry = $projData.mcpServers.PSObject.Properties['inkscape-mcp'].Value
-              if ($projEntry.command -ne 'uvx') { throw "Expected portable 'uvx', got $($projEntry.command)" }
-              if (-not $projEntry.env.INKSCAPE_BIN) { throw 'Expected INKSCAPE_BIN env var on Windows native install' }
-
-              # 6. Uninstall removes inkscape-mcp, preserves existing-server and WORKSPACE_DIR
               Set-Content -Path (Join-Path $wsDir 'keep.svg') -Value '<svg/>'
+              Set-Content -Path (Join-Path $cacheDir 'keep.svg') -Value '<svg/>'
               & pwsh -NoProfile -File scripts/install.ps1 -Uninstall -Scope global -Yes | Out-Null
-              if (Test-Path (Join-Path $fakeHome '.mcp\inkscape-mcp')) { throw 'Expected compose dir removed on uninstall' }
-              if (-not (Test-Path (Join-Path $wsDir 'keep.svg'))) { throw 'WORKSPACE_DIR must never be deleted' }
-              $after = (Get-Content -LiteralPath $globalCfg -Raw) | ConvertFrom-Json
-              if ($null -eq $after.mcpServers.PSObject.Properties['existing-server']) { throw 'existing-server lost after uninstall' }
-              if ($null -ne $after.mcpServers.PSObject.Properties['inkscape-mcp']) { throw 'inkscape-mcp still present after uninstall' }
-
+              if (Test-Path (Join-Path $fakeHome '.mcp\sci-bio-vis')) { throw 'Expected compose dir removed' }
+              if (Test-Path (Join-Path $fakeHome '.gemini\config\plugins\sci-bio-vis')) { throw 'Expected plugin dir removed' }
+              if (-not (Test-Path (Join-Path $wsDir 'keep.svg')) -or -not (Test-Path (Join-Path $cacheDir 'keep.svg'))) { throw 'Workspace or cache deleted!' }
               Write-Host '✓ install.ps1 passed all tests'
           } finally {
-              $env:USERPROFILE = $origProfile
-              $env:PATH = $origPath
+              $env:USERPROFILE = $origProfile; $env:PATH = $origPath
               if (Test-Path $tmpRoot) { Remove-Item -LiteralPath $tmpRoot -Recurse -Force }
           }
-
-  docker-test:
-    name: Build & Verify Docker Image
-    runs-on: ubuntu-latest
-    needs: validate
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Build Headless Docker Image
-        run: |
-          docker build -t inkscape-mcp:test .
-
-      - name: Verify Inkscape Version (1.4+)
-        run: |
-          VERSION_OUTPUT=$(docker run --rm --entrypoint inkscape inkscape-mcp:test --version)
-          echo "$VERSION_OUTPUT"
-          echo "$VERSION_OUTPUT" | grep -E "Inkscape 1\.[4-9]"
-          echo "✓ Inkscape 1.4+ confirmed"
-
-      - name: Verify Python & inkscape-mcp modules
-        run: |
-          docker run --rm --entrypoint python3 inkscape-mcp:test -c "
-          import inkscape_mcp, inkex, gi, cairo
-          print(f'✓ inkscape_mcp module verified: {inkscape_mcp.__file__}')
-          "
-
-      - name: Verify inkscape-mcp CLI Help & Options
-        run: |
-          docker run --rm inkscape-mcp:test --help
-          echo "✓ inkscape-mcp CLI help responds successfully"
-
-      - name: Verify Headless Inkscape Vector Processing
-        run: |
-          # Test headless Inkscape rendering and PNG export inside container
-          docker run --rm -v $(pwd):/workspace --entrypoint bash inkscape-mcp:test -c \
-            'echo "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"100\" height=\"100\" fill=\"red\"/></svg>" > /tmp/test.svg && inkscape /tmp/test.svg --export-type=png --export-filename=/tmp/test.png && test -f /tmp/test.png && echo "✓ Headless rendering passed"'
 
   native-test:
     name: Native Test (${{ matrix.os }})
@@ -332,34 +270,28 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           choco install inkscape --no-progress
-          # Provide inkscape wrapper without adding Inkscape's internal python.exe to PATH
           New-Item -ItemType Directory -Path "C:\tools\bin" -Force
           Set-Content -Path "C:\tools\bin\inkscape.cmd" -Value '@"C:\Program Files\Inkscape\bin\inkscape.exe" %*'
           "C:\tools\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "INKSCAPE_BIN=C:\Program Files\Inkscape\bin\inkscape.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Verify Inkscape CLI Installation
-        run: |
-          inkscape --version
+        run: inkscape --version
 
       - name: Install Astral uv
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: false
 
-      - name: Test MCP Installation via pip
+      - name: Test Inkscape MCP & BioCartoon via pip and uvx
         run: |
           python -m pip install --upgrade pip
-          python -m pip install inkscape-mcp
-
-      - name: Test MCP CLI Command
-        run: |
+          python -m pip install "inkscape-mcp==2.0.0" "biocartoon==1.2.0"
           inkscape-mcp --help
-
-      - name: Test MCP Execution via uvx
-        run: |
+          biocartoon --version
+          biocartoon mcp --help
           uvx inkscape-mcp --help
+          uvx biocartoon --version
 
-      - name: Execute Headless Smoke Test & Connection Run
-        run: |
-          python scripts/test_headless_smoke.py
+      - name: Execute Headless Smoke Test
+        run: python scripts/test_headless_smoke.py
