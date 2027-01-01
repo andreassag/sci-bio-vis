@@ -19,7 +19,18 @@ jobs:
 
       - name: Keepalive Commit
         run: |
+          set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
+
+          keepalive_ref="$(git ls-remote --heads origin keep-alive)"
+          if [ -n "$keepalive_ref" ]; then
+            git fetch --depth=1 origin keep-alive
+            git checkout -B keep-alive FETCH_HEAD
+          else
+            git checkout --orphan keep-alive
+            git rm -rf .
+          fi
+
           git commit --allow-empty -m 'chore: automated keepalive'
-          git push
+          git push origin HEAD:refs/heads/keep-alive
